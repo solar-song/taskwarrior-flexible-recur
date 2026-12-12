@@ -7,8 +7,11 @@ If you complete a recurring task early or on time, Taskwarrior keeps your origin
 ## How It Works
 
 By default, Taskwarrior calculates the next due date of a recurring task based on its original scheduled due date.
+
 When you complete a recurring child task (status:completed), this on-modify hook compares the completion timestamp (end) against the original due timestamp:
+
 • Completed On Time / Early (end <= due): The hook does nothing. Taskwarrior schedules the next occurrence using your original anchor date.
+
 • Completed Overdue (end > due): The hook modifies the hidden parent template task (status:recurring), shifting its due anchor to your exact completion timestamp. Taskwarrior's built-in recurrence engine then calculates the next instance starting from that moment.
 
 ## Requirements
