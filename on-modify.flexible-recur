@@ -1,30 +1,201 @@
 #!/usr/bin/env python3
+"""
+Taskwarrior on-modify hook: flexible recurrence.
+
+Behaviour for an instance (a child task that has a "parent"):
+
+1. Completed ON TIME (end <= due)            -> do nothing.
+2. Overdue and NOT finished (due < now)      -> hold the recurrence by setting
+                                                parent.until = instance due, so
+                                                Taskwarrior does not generate
+                                                the next instance.
+3. Overdue, completed LATE (end > due)       -> release the hold (only if this
+                                                hook set it), refresh the timer
+                                                (parent.due = end), and move the
+                                                pending instance(s) to
+                                                end + recur period, so they
+                                                follow the new schedule.
+"""
 import sys
+import re
 import json
+import calendar
 import subprocess
+from datetime import datetime, timedelta, timezone
 
-# Read the original and modified task JSON from Taskwarrior
-old_task = json.loads(sys.stdin.readline())
-new_task = json.loads(sys.stdin.readline())
+TW_DATE_FMT = "%Y%m%dT%H%M%SZ"  # Taskwarrior's UTC timestamp format
 
-# Print the modified task back to stdout so Taskwarrior saves it
-print(json.dumps(new_task))
+SHORTHAND = {
+    "daily": "P1D",
+    "weekly": "P7D",
+    "biweekly": "P14D",
+    "fortnight": "P14D",
+    "bimonthly": "P2M",
+    "monthly": "P1M",
+    "quarterly": "P3M",
+    "semiannual": "P6M",
+    "biannual": "P6M",
+    "annual": "P1Y",
+    "yearly": "P1Y",
+}
+ISO_RE = re.compile(r"^P(?:(\d+)Y)?(?:(\d+)M)?(?:(\d+)W)?(?:(\d+)D)?$")
+NUM_UNIT_RE = re.compile(r"^(\d+)([a-z]+)$")
+MONTH_UNITS = {
+    "month": 1, "months": 1, "mo": 1, "mth": 1, "mths": 1,
+    "year": 12, "years": 12, "yr": 12, "yrs": 12, "y": 12,
+}
+SECOND_UNITS = {
+    "d": 86400, "day": 86400, "days": 86400,
+    "w": 604800, "wk": 604800, "wks": 604800, "week": 604800, "weeks": 604800,
+}
 
-# Check if a recurring child task was just marked "done"
-if (
-    old_task.get("status") != "completed"
-    and new_task.get("status") == "completed"
-    and "parent" in new_task
-):
-    due_time = new_task.get("due")
-    end_time = new_task.get("end")
 
-    # Only reset the parent anchor if the task was completed AFTER its due date
-    if due_time and end_time and end_time > due_time:
-        parent_uuid = new_task["parent"]
-        subprocess.run(
-            ["task", "rc.hooks=off", "rc.verbose=nothing", parent_uuid, "modify", f"due:{end_time}"],
-            check=False
+def task_cmd(*args):
+    """Run taskwarrior with hooks disabled (avoids recursion) and captured output
+    (keeps stdout clean, because Taskwarrior reads the hook's stdout as JSON)."""
+    return subprocess.run(
+        ["task", "rc.hooks=off", "rc.verbose=nothing", "rc.confirmation=off", *args],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def export_tasks(*args):
+    """Return the exported JSON records matching the filter arguments."""
+    result = task_cmd(*args, "export")
+    try:
+        return json.loads(result.stdout)
+    except (json.JSONDecodeError, TypeError):
+        return []
+
+
+def get_task(uuid):
+    """Return the exported JSON record of a single task, or None."""
+    records = export_tasks(uuid)
+    return records[0] if records else None
+
+
+def set_hold(parent_uuid, until_value):
+    task_cmd(parent_uuid, "modify", f"until:{until_value}")
+
+
+def release_hold(parent_uuid, parent, *markers):
+    """Remove the parent's 'until' only if it is the value this hook set.
+    'markers' are the due dates this hook uses as the hold value."""
+    if parent and parent.get("until") and parent["until"] in markers:
+        task_cmd(parent_uuid, "modify", "until:")
+
+
+def now_tw():
+    return datetime.now(timezone.utc).strftime(TW_DATE_FMT)
+
+
+def parse_recur(value):
+    """Return (months, seconds) for a Taskwarrior recur value, or None if unsupported.
+    Accepts shorthand ('weekly'), ISO durations ('P7D') and counted units ('2weeks')."""
+    if not value:
+        return None
+    v = SHORTHAND.get(value.strip().lower(), value.strip())
+    iso = ISO_RE.match(v.upper())
+    if iso and any(iso.groups()):
+        years, months, weeks, days = (int(g or 0) for g in iso.groups())
+        return years * 12 + months, weeks * 604800 + days * 86400
+    m = NUM_UNIT_RE.match(v.lower())
+    if m:
+        n, unit = int(m.group(1)), m.group(2)
+        if unit in MONTH_UNITS:
+            return n * MONTH_UNITS[unit], 0
+        if unit in SECOND_UNITS:
+            return 0, n * SECOND_UNITS[unit]
+    return None
+
+
+def add_period(moment, months, seconds):
+    """Add calendar months (clamping the day) and then a number of seconds."""
+    if months:
+        index = moment.year * 12 + (moment.month - 1) + months
+        year, month_index = divmod(index, 12)
+        month = month_index + 1
+        day = min(moment.day, calendar.monthrange(year, month)[1])
+        moment = moment.replace(year=year, month=month, day=day)
+    return moment + timedelta(seconds=seconds)
+
+
+def reschedule_pending(parent_uuid, completed_uuid, base_end, recur_value):
+    """Move the parent's pending instances, except the one being completed, to
+    base_end + period, base_end + 2*period, ... in their original due order."""
+    period = parse_recur(recur_value)
+    if period is None:
+        sys.stderr.write(
+            f"flexible-recur: unsupported recur '{recur_value}', "
+            "pending instances were not rescheduled\n"
         )
+        return
 
-sys.exit(0)
+    # The completing task is still 'pending' in the database while this hook
+    # runs, so it must be excluded explicitly.
+    siblings = [
+        t for t in export_tasks(f"parent:{parent_uuid}", "status:pending")
+        if t.get("uuid") != completed_uuid
+    ]
+    siblings.sort(key=lambda t: t.get("due", ""))
+
+    moment = datetime.strptime(base_end, TW_DATE_FMT).replace(tzinfo=timezone.utc)
+    for sibling in siblings:
+        moment = add_period(moment, *period)
+        new_due = moment.strftime(TW_DATE_FMT)
+        if sibling.get("due") != new_due:
+            task_cmd(sibling["uuid"], "modify", f"due:{new_due}")
+
+
+def main():
+    # Taskwarrior sends the original and the modified task, one JSON per line.
+    old_task = json.loads(sys.stdin.readline())
+    new_task = json.loads(sys.stdin.readline())
+
+    # The hook must always return the (possibly modified) task first.
+    print(json.dumps(new_task))
+
+    parent_uuid = new_task.get("parent")
+    if not parent_uuid:
+        return  # not an instance of a recurring task
+
+    old_status = old_task.get("status")
+    status = new_task.get("status")
+    old_due = old_task.get("due")
+    new_due = new_task.get("due")
+
+    # Cases 1 and 3: an instance has just been completed.
+    if old_status != "completed" and status == "completed":
+        end = new_task.get("end")
+        if new_due and end and end > new_due:
+            # Case 3: finished late -> release hold, refresh timer, reschedule.
+            parent = get_task(parent_uuid)
+            release_hold(parent_uuid, parent, old_due, new_due)
+            task_cmd(parent_uuid, "modify", f"due:{end}")
+            reschedule_pending(
+                parent_uuid,
+                new_task.get("uuid"),
+                end,
+                parent.get("recur") if parent else None,
+            )
+        # Case 1: finished on time -> do nothing.
+        return
+
+    # Case 2 (and the not-overdue pending case): the instance is still open.
+    if status == "pending":
+        if new_due and new_due < now_tw():
+            # Overdue and not finished -> hold the recurrence, if not already held.
+            parent = get_task(parent_uuid)
+            if parent and not parent.get("until"):
+                set_hold(parent_uuid, new_due)
+        else:
+            # Not overdue: clear a stale hold left from an earlier overdue state.
+            parent = get_task(parent_uuid)
+            release_hold(parent_uuid, parent, old_due, new_due)
+
+
+if __name__ == "__main__":
+    main()
+    sys.exit(0)
