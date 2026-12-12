@@ -1,0 +1,30 @@
+#!/usr/bin/env python3
+import sys
+import json
+import subprocess
+
+# Read the original and modified task JSON from Taskwarrior
+old_task = json.loads(sys.stdin.readline())
+new_task = json.loads(sys.stdin.readline())
+
+# Print the modified task back to stdout so Taskwarrior saves it
+print(json.dumps(new_task))
+
+# Check if a recurring child task was just marked "done"
+if (
+    old_task.get("status") != "completed"
+    and new_task.get("status") == "completed"
+    and "parent" in new_task
+):
+    due_time = new_task.get("due")
+    end_time = new_task.get("end")
+
+    # Only reset the parent anchor if the task was completed AFTER its due date
+    if due_time and end_time and end_time > due_time:
+        parent_uuid = new_task["parent"]
+        subprocess.run(
+            ["task", "rc.hooks=off", "rc.verbose=nothing", parent_uuid, "modify", f"due:{end_time}"],
+            check=False
+        )
+
+sys.exit(0)
