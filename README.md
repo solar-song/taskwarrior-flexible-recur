@@ -23,15 +23,15 @@ When you complete a recurring child task (status:completed), this on-modify hook
 mkdir -p ~/.task/hooks
 ```
 
-2. **Save the hook script** to `~/.task/hooks/flexible-recur`. if the `hooks` folder doesn't exist, create the folder first.
+2. **Save the hook script** to `~/.task/hooks/on-modify.flexible-recur`. if the `hooks` folder doesn't exist, create the folder first.
 
 3. **Make the script executable:**
 ```bash
-chmod +x ~/.task/hooks/flexible-recur
+chmod +x ~/.task/hooks/on-modify.flexible-recur
 ```
 4. **Verify installation:**
  ```bash
-   chmod +x ~/.task/hooks/flexible-recur
+   chmod +x ~/.task/hooks/on-modify.flexible-recur
 ```
 
 ## Usage
