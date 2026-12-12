@@ -1,10 +1,10 @@
 
-Taskwarrior Overdue Relative Recurrence Hook
+#Taskwarrior Overdue Relative Recurrence Hook
 
 A lightweight Python hook for Taskwarrior that resets a recurring task's schedule to its completion time—only if the task was completed overdue.
 If you complete a recurring task early or on time, Taskwarrior keeps your original schedule intact. If you complete it late, the recurrence countdown restarts from the exact moment you marked it done, preventing a pile-up of missed or immediately due tasks.
 
-How It Works
+#How It Works
 
 By default, Taskwarrior calculates the next due date of a recurring task based on its original scheduled due date.
 When you complete a recurring child task (status:completed), this on-modify hook compares the completion timestamp (end) against the original due timestamp:
