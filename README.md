@@ -34,7 +34,7 @@ chmod +x ~/.task/hooks/on-modify.flexible-recur
 ```
 4. **Verify installation:**
  ```bash
-   chmod +x ~/.task/hooks/on-modify.flexible-recur
+   task diagnostics
 ```
 
 ## Usage
