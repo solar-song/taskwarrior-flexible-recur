@@ -4,6 +4,10 @@
 A lightweight Python hook for Taskwarrior that resets a recurring task's schedule to its completion time—only if the task was completed overdue.
 If you complete a recurring task early or on time, Taskwarrior keeps your original schedule intact. If you complete it late, the recurrence countdown restarts from the exact moment you marked it done, preventing a pile-up of missed or immediately due tasks.
 
+## The problem with rigid recurrence
+
+By default, Taskwarrior calculates the next occurrence of a recurring task from its original due date. Miss a weekly task by ten days, and the next one can show up already overdue. Miss a few cycles, and you can end up with a pile of tasks that are due right now, all at once. That's not a plan. That's a backlog pretending to be a schedule.
+
 
 ## What this hook does
 
